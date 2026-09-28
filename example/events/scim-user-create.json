@@ -1,0 +1,29 @@
+{
+  "iss": "https://idm.example.com",
+  "aud": "https://sp.example.com",
+  "sub_id": {
+    "format": "scim",
+    "uri": "/Users/44f6142df96bd6ab61e7521d9",
+    "externalId": "jdoe"
+  },
+  "events": {
+    "urn:ietf:params:scim:event:prov:create:full": {
+      "data": {
+        "schemas": [
+          "urn:ietf:params:scim:schemas:core:2.0:User"
+        ],
+        "emails": [
+          {
+            "type": "work",
+            "value": "jdoe@example.com"
+          }
+        ],
+        "userName": "jdoe",
+        "name": {
+          "givenName": "John",
+          "familyName": "Doe"
+        }
+      }
+    }
+  }
+}

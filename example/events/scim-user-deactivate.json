@@ -1,0 +1,11 @@
+{
+  "iss": "https://idm.example.com",
+  "aud": "https://sp.example.com",
+  "sub_id": {
+    "format": "scim",
+    "uri": "/Users/2b2f880af6674ac284bae9381673d462"
+  },
+  "events": {
+    "urn:ietf:params:scim:event:prov:deactivate": {}
+  }
+}
