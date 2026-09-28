@@ -11,20 +11,13 @@ A POSIX-compliant command-line interface for managing Security Event Tokens (SET
 - **Decode SET**: Parse and display JWT-encoded Security Event Tokens
 - **Validate SET**: Verify token signatures and validate token structure
 - **Encode and sign SET**: Create new Security Event Tokens from JSON event payloads
-- **Convert JSONL to SET stream**: Convert a stream of resources (like SCIM provisions) into a stream of signed SETs
 
-## Installation
+# Installation
 
-```sh
-# Clone the repository
-git clone <repository-url>
-cd secevent
+Source code and releases are available at https://github.com/ncarlier/secevent-cti/releases
 
-# Build
-make
-
-# See other available commands
-make help
+```bash
+curl -fsSL https://raw.githubusercontent.com/ncarlier/secevent-cli/main/install.sh | bash
 ```
 
 ## Usage
