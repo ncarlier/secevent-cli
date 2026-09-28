@@ -1,14 +1,15 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"strings"
 
 	"github.com/spf13/cobra"
-	"software.sslmate.com/src/go-pkcs12"
 
 	"github.com/ncarlier/secevent-cli/internal/token"
 )
@@ -67,49 +68,9 @@ The payload can be provided via a file or STDIN. Stream processing (JSON Lines) 
 				os.Exit(token.ExitKeyFormatError)
 			}
 		case "p12", "pkcs12":
-			//lint:ignore SA1019 ToPEM is deprecated but we need it to extract multiple keys and aliases
-			blocks, err := pkcs12.ToPEM(keyData, encodeKeyPassword)
+			privateKey, err = extractPrivateKeyFromP12(encodeKeyFile, encodeKeyPassword, encodeKeyAlias)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error: failed to decode P12 file: %v\n", err)
-				os.Exit(token.ExitKeyFormatError)
-			}
-
-			var privateKeyBlocks []*pem.Block
-			for _, b := range blocks {
-				if b.Type == "PRIVATE KEY" {
-					privateKeyBlocks = append(privateKeyBlocks, b)
-				}
-			}
-
-			if len(privateKeyBlocks) == 0 {
-				fmt.Fprintf(os.Stderr, "Error: P12 file contains no private key\n")
-				os.Exit(token.ExitKeyFormatError)
-			}
-
-			var selectedBlock *pem.Block
-			if encodeKeyAlias != "" {
-				for _, b := range privateKeyBlocks {
-					if b.Headers["friendlyName"] == encodeKeyAlias {
-						selectedBlock = b
-						break
-					}
-				}
-				if selectedBlock == nil {
-					fmt.Fprintf(os.Stderr, "Error: P12 file contains no private key with alias '%s'\n", encodeKeyAlias)
-					os.Exit(token.ExitKeyFormatError)
-				}
-			} else {
-				if len(privateKeyBlocks) > 1 {
-					fmt.Fprintf(os.Stderr, "Error: P12 file contains multiple private keys. Please specify one using --key-alias.\n")
-					os.Exit(token.ExitKeyFormatError)
-				}
-				selectedBlock = privateKeyBlocks[0]
-			}
-
-			pemBytes := pem.EncodeToMemory(selectedBlock)
-			privateKey, err = token.ParsePrivateKey(pemBytes)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error: failed to parse P12 private key: %v\n", err)
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(token.ExitKeyFormatError)
 			}
 		default:
@@ -181,4 +142,73 @@ func init() {
 	encodeCmd.Flags().StringVarP(&encodeAudience, "audience", "a", "", "Token audience")
 	encodeCmd.Flags().StringVarP(&encodeSubject, "subject", "s", "", "Token subject")
 	encodeCmd.Flags().StringVarP(&encodeTxn, "txn", "t", "", "Token transaction ID")
+}
+
+func extractPrivateKeyFromP12(p12Path, password, alias string) (interface{}, error) {
+	// check if openssl is installed
+	if _, err := exec.LookPath("openssl"); err != nil {
+		return nil, fmt.Errorf("openssl is required to parse p12 files: %w", err)
+	}
+
+	// #nosec G204
+	cmd := exec.Command("openssl", "pkcs12", "-in", p12Path, "-nodes", "-passin", "stdin")
+	cmd.Stdin = strings.NewReader(password + "\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode P12 file (openssl error): %v - %s", err, string(out))
+	}
+
+	lines := strings.Split(string(out), "\n")
+	
+	type keyEntry struct {
+		alias    string
+		pemBlock []byte
+	}
+	
+	var entries []keyEntry
+	var currentAlias string
+	var inKey bool
+	var currentKey bytes.Buffer
+	
+	for _, line := range lines {
+		if strings.HasPrefix(line, "    friendlyName: ") {
+			currentAlias = strings.TrimSpace(strings.TrimPrefix(line, "    friendlyName: "))
+		}
+		if strings.HasPrefix(line, "-----BEGIN ") && strings.Contains(line, "PRIVATE KEY-----") {
+			inKey = true
+		}
+		if inKey {
+			currentKey.WriteString(line + "\n")
+			if strings.HasPrefix(line, "-----END ") && strings.Contains(line, "PRIVATE KEY-----") {
+				inKey = false
+				entries = append(entries, keyEntry{alias: currentAlias, pemBlock: currentKey.Bytes()})
+				currentAlias = ""
+				currentKey.Reset()
+			}
+		}
+	}
+
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("P12 file contains no private key")
+	}
+
+	var selectedBlock []byte
+	if alias != "" {
+		for _, e := range entries {
+			if e.alias == alias {
+				selectedBlock = e.pemBlock
+				break
+			}
+		}
+		if selectedBlock == nil {
+			return nil, fmt.Errorf("P12 file contains no private key with alias '%s'", alias)
+		}
+	} else {
+		if len(entries) > 1 {
+			return nil, fmt.Errorf("P12 file contains multiple private keys. Please specify one using --key-alias")
+		}
+		selectedBlock = entries[0].pemBlock
+	}
+
+	return token.ParsePrivateKey(selectedBlock)
 }
