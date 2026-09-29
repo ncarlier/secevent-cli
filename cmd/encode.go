@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"os"
@@ -52,19 +53,14 @@ The payload can be provided via a file or STDIN. Stream processing (JSON Lines) 
 			os.Exit(token.ExitFileNotFound)
 		}
 
-		keyData, err := os.ReadFile(encodeKeyFile) // #nosec G304
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: failed to read private key: %v\n", err)
-			os.Exit(token.ExitGeneralError)
-		}
-
 		var privateKey interface{}
+		var err error
 
 		switch encodeKeyFormat {
 		case "pem":
-			privateKey, err = token.ParsePrivateKey(keyData)
+			privateKey, err = extractPrivateKeyFromPEM(encodeKeyFile, encodeKeyPassword)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error: key format error (PEM expected): %v\n", err)
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(token.ExitKeyFormatError)
 			}
 		case "p12", "pkcs12":
@@ -159,17 +155,17 @@ func extractPrivateKeyFromP12(p12Path, password, alias string) (interface{}, err
 	}
 
 	lines := strings.Split(string(out), "\n")
-	
+
 	type keyEntry struct {
 		alias    string
 		pemBlock []byte
 	}
-	
+
 	var entries []keyEntry
 	var currentAlias string
 	var inKey bool
 	var currentKey bytes.Buffer
-	
+
 	for _, line := range lines {
 		if strings.HasPrefix(line, "    friendlyName: ") {
 			currentAlias = strings.TrimSpace(strings.TrimPrefix(line, "    friendlyName: "))
@@ -211,4 +207,48 @@ func extractPrivateKeyFromP12(p12Path, password, alias string) (interface{}, err
 	}
 
 	return token.ParsePrivateKey(selectedBlock)
+}
+
+func extractPrivateKeyFromPEM(pemPath, password string) (interface{}, error) {
+	keyData, err := os.ReadFile(pemPath) // #nosec G304
+	if err != nil {
+		return nil, fmt.Errorf("failed to read private key: %w", err)
+	}
+
+	block, _ := pem.Decode(keyData)
+	isEncrypted := false
+	if block != nil {
+		if block.Type == "ENCRYPTED PRIVATE KEY" {
+			isEncrypted = true
+		} else if strings.Contains(block.Headers["Proc-Type"], "ENCRYPTED") {
+			isEncrypted = true
+		}
+	}
+
+	if isEncrypted {
+		if password == "" {
+			return nil, fmt.Errorf("private key is encrypted. Please provide a password using --key-password")
+		}
+
+		// check if openssl is installed
+		if _, err := exec.LookPath("openssl"); err != nil {
+			return nil, fmt.Errorf("openssl is required to decrypt PEM files: %w", err)
+		}
+
+		// #nosec G204
+		cmd := exec.Command("openssl", "pkey", "-in", pemPath, "-passin", "stdin")
+		cmd.Stdin = strings.NewReader(password + "\n")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("failed to decrypt PEM file (openssl error): %v - %s", err, string(out))
+		}
+		keyData = out
+	}
+
+	privateKey, err := token.ParsePrivateKey(keyData)
+	if err != nil {
+		return nil, fmt.Errorf("key format error (PEM expected): %w", err)
+	}
+
+	return privateKey, nil
 }
